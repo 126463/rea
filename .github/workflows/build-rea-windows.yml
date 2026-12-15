@@ -8,44 +8,72 @@ permissions:
   contents: read
 
 jobs:
-  build-windows:
-    name: Build REA Windows x64
+  native-build:
+    name: Build Windows Native Components
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout REA
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Prepare Windows Cross Compiler
+        uses: ./.github/actions/windows-cross-compiler
+
+      - name: Build Windows Native Components
+        run: npm run build:windows-native
+
+      - name: Verify Windows Native Artifacts
+        run: npm run verify:windows-native:artifact
+
+      - name: Upload Native Components
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-windows-native
+          path: native/windows/build/
+          if-no-files-found: error
+          retention-days: 7
+
+  portable-build:
+    name: Build Windows Portable REA
+    needs: native-build
     runs-on: windows-2025
     timeout-minutes: 60
 
     steps:
-      # Step 1: Checkout source
-      - name: Checkout REA Repository
+      - name: Checkout REA
         uses: actions/checkout@v4
 
-      # Step 2: Install pinned Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24.22.1'
+          node-version-file: .nvmrc
           cache: npm
 
-      # Step 3: Install dependencies
+      - name: Download Native Components
+        uses: actions/download-artifact@v4
+        with:
+          name: rea-windows-native
+          path: native/windows/build/
+
+      - name: Verify Native Components
+        run: npm run verify:windows-native:artifact
+
       - name: Install Dependencies
         run: npm ci
 
-      # Step 4: Build Windows native components FIRST
-      - name: Build Windows Native Components
-        run: npm run build:windows-native
-
-      # Step 5: Verify native artifacts
-      - name: Verify Windows Native Components
-        run: npm run verify:windows-native:artifact
-
-      # Step 6: Compile REA
       - name: Build REA
         run: npm run build:cached
 
-      # Step 7: Verify Windows package
       - name: Verify Windows Package
-        run: npm run verify:package:windows
+        run: npm run verify:windows-native:artifact
 
-      # Step 8: Create portable distribution
       - name: Package Portable REA
         shell: pwsh
         run: |
@@ -58,8 +86,7 @@ jobs:
             throw "Portable packaging failed"
           }
 
-      # Step 9: Verify portable runtime
-      - name: Verify Portable Runtime
+      - name: Verify Portable REA
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "rea-portable"
@@ -70,12 +97,12 @@ jobs:
             throw "Portable verification failed"
           }
 
-      # Step 10: Create downloadable ZIP
-      - name: Create Portable ZIP
+      - name: Create ZIP and Checksum
         shell: pwsh
         run: |
           $source = Join-Path $env:RUNNER_TEMP "rea-portable"
           $zip = Join-Path $env:RUNNER_TEMP "rea-windows-portable.zip"
+          $checksum = Join-Path $env:RUNNER_TEMP "rea-windows-portable.sha256"
 
           Compress-Archive -Path "$source\*" -DestinationPath $zip -CompressionLevel Optimal
 
@@ -83,23 +110,13 @@ jobs:
             throw "ZIP creation failed"
           }
 
-          Write-Host "Portable ZIP created successfully"
-
-      # Step 11: Generate SHA256 checksum
-      - name: Generate SHA256 Checksum
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP "rea-windows-portable.zip"
           $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-          $checksum = Join-Path $env:RUNNER_TEMP "rea-windows-portable.sha256"
-
           "$hash  rea-windows-portable.zip" |
             Set-Content -Path $checksum -Encoding ascii
 
           Write-Host "SHA256: $hash"
 
-      # Step 12: Upload portable package
-      - name: Upload Windows Portable Package
+      - name: Upload Windows Portable ZIP
         uses: actions/upload-artifact@v4
         with:
           name: rea-windows-portable

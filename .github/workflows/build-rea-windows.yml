@@ -8,41 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  native-build:
-    name: Build Windows Native Components
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-
-    steps:
-      - name: Checkout REA
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-
-      - name: Prepare Windows Cross Compiler
-        uses: ./.github/actions/windows-cross-compiler
-
-      - name: Build Windows Native Components
-        run: npm run build:windows-native
-
-      - name: Verify Windows Native Artifacts
-        run: npm run verify:windows-native:artifact
-
-      - name: Upload Native Components
-        uses: actions/upload-artifact@v4
-        with:
-          name: rea-windows-native
-          path: native/windows/build/
-          if-no-files-found: error
-          retention-days: 7
-
-  portable-build:
-    name: Build Windows Portable REA
-    needs: native-build
+  build-windows:
+    name: Build REA Windows x64
     runs-on: windows-2025
     timeout-minutes: 60
 
@@ -53,26 +20,52 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: .nvmrc
+          node-version: '24.22.1'
           cache: npm
-
-      - name: Download Native Components
-        uses: actions/download-artifact@v4
-        with:
-          name: rea-windows-native
-          path: native/windows/build/
-
-      - name: Verify Native Components
-        run: npm run verify:windows-native:artifact
 
       - name: Install Dependencies
         run: npm ci
+
+      - name: Restore Published Windows Native Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path native/windows/build -Force | Out-Null
+          New-Item -ItemType Directory -Path .cache/rea-package -Force | Out-Null
+
+          npm pack rea-agents@7.0.0 --pack-destination .cache/rea-package --ignore-scripts
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Unable to obtain published REA package"
+          }
+
+          $tarball = Get-ChildItem .cache/rea-package -Filter "*.tgz" |
+            Select-Object -First 1 -ExpandProperty FullName
+
+          if (!$tarball) {
+            throw "REA package not found"
+          }
+
+          tar -xzf $tarball `
+            -C .cache/rea-package `
+            package/native/windows/build/manifest.json `
+            package/native/windows/build/rea-windows-x64.node
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Native artifact extraction failed"
+          }
+
+          Copy-Item `
+            .cache/rea-package/package/native/windows/build/* `
+            native/windows/build/ -Force
+
+      - name: Verify Windows Native Artifacts
+        run: npm run verify:windows-native:artifact
 
       - name: Build REA
         run: npm run build:cached
 
       - name: Verify Windows Package
-        run: npm run verify:windows-native:artifact
+        run: npm run verify:package:windows
 
       - name: Package Portable REA
         shell: pwsh
@@ -86,7 +79,7 @@ jobs:
             throw "Portable packaging failed"
           }
 
-      - name: Verify Portable REA
+      - name: Verify Portable Runtime
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "rea-portable"
@@ -114,9 +107,7 @@ jobs:
           "$hash  rea-windows-portable.zip" |
             Set-Content -Path $checksum -Encoding ascii
 
-          Write-Host "SHA256: $hash"
-
-      - name: Upload Windows Portable ZIP
+      - name: Upload Windows Portable Package
         uses: actions/upload-artifact@v4
         with:
           name: rea-windows-portable

@@ -9,57 +9,102 @@ permissions:
 
 jobs:
   build-windows:
+    name: Build REA Windows x64
     runs-on: windows-2025
     timeout-minutes: 60
 
     steps:
-      - name: Checkout REA
+      # Step 1: Checkout source
+      - name: Checkout REA Repository
         uses: actions/checkout@v4
 
+      # Step 2: Install pinned Node.js
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24.22.1'
           cache: npm
 
-      - name: Install dependencies
+      # Step 3: Install dependencies
+      - name: Install Dependencies
         run: npm ci
 
+      # Step 4: Build Windows native components FIRST
+      - name: Build Windows Native Components
+        run: npm run build:windows-native
+
+      # Step 5: Verify native artifacts
+      - name: Verify Windows Native Components
+        run: npm run verify:windows-native:artifact
+
+      # Step 6: Compile REA
       - name: Build REA
         run: npm run build:cached
 
-      - name: Build Windows native components
-        run: npm run build:windows-native
+      # Step 7: Verify Windows package
+      - name: Verify Windows Package
+        run: npm run verify:package:windows
 
-      - name: Verify Windows native components
-        run: npm run verify:windows-native:artifact
-
-      - name: Package portable REA
+      # Step 8: Create portable distribution
+      - name: Package Portable REA
         shell: pwsh
         run: |
           $runtime = Split-Path -Parent (Get-Command node).Source
           $output = Join-Path $env:RUNNER_TEMP "rea-portable"
-          npm run package:portable:windows -- --node-directory "$runtime" --output-directory "$output"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify portable package
+          npm run package:portable:windows -- --node-directory "$runtime" --output-directory "$output"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable packaging failed"
+          }
+
+      # Step 9: Verify portable runtime
+      - name: Verify Portable Runtime
         shell: pwsh
         run: |
           $output = Join-Path $env:RUNNER_TEMP "rea-portable"
-          node scripts/verify-portable-windows.mjs --directory "$output"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create ZIP
+          node scripts/verify-portable-windows.mjs --directory "$output"
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Portable verification failed"
+          }
+
+      # Step 10: Create downloadable ZIP
+      - name: Create Portable ZIP
         shell: pwsh
         run: |
           $source = Join-Path $env:RUNNER_TEMP "rea-portable"
           $zip = Join-Path $env:RUNNER_TEMP "rea-windows-portable.zip"
-          Compress-Archive -Path "$source\*" -DestinationPath $zip
 
-      - name: Upload ZIP
+          Compress-Archive -Path "$source\*" -DestinationPath $zip -CompressionLevel Optimal
+
+          if (!(Test-Path $zip)) {
+            throw "ZIP creation failed"
+          }
+
+          Write-Host "Portable ZIP created successfully"
+
+      # Step 11: Generate SHA256 checksum
+      - name: Generate SHA256 Checksum
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "rea-windows-portable.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          $checksum = Join-Path $env:RUNNER_TEMP "rea-windows-portable.sha256"
+
+          "$hash  rea-windows-portable.zip" |
+            Set-Content -Path $checksum -Encoding ascii
+
+          Write-Host "SHA256: $hash"
+
+      # Step 12: Upload portable package
+      - name: Upload Windows Portable Package
         uses: actions/upload-artifact@v4
         with:
           name: rea-windows-portable
-          path: ${{ runner.temp }}/rea-windows-portable.zip
+          path: |
+            ${{ runner.temp }}/rea-windows-portable.zip
+            ${{ runner.temp }}/rea-windows-portable.sha256
           if-no-files-found: error
           retention-days: 7

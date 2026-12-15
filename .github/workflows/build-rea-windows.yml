@@ -1,0 +1,65 @@
+
+name: Build REA Windows Portable
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout REA
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build REA
+        run: npm run build:cached
+
+      - name: Build Windows native components
+        run: npm run build:windows-native
+
+      - name: Verify Windows native components
+        run: npm run verify:windows-native:artifact
+
+      - name: Package portable REA
+        shell: pwsh
+        run: |
+          $runtime = Split-Path -Parent (Get-Command node).Source
+          $output = Join-Path $env:RUNNER_TEMP "rea-portable"
+          npm run package:portable:windows -- --node-directory "$runtime" --output-directory "$output"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify portable package
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP "rea-portable"
+          node scripts/verify-portable-windows.mjs --directory "$output"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Create ZIP
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP "rea-portable"
+          $zip = Join-Path $env:RUNNER_TEMP "rea-windows-portable.zip"
+          Compress-Archive -Path "$source\*" -DestinationPath $zip
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: rea-windows-portable
+          path: ${{ runner.temp }}/rea-windows-portable.zip
+          if-no-files-found: error
+          retention-days: 7
